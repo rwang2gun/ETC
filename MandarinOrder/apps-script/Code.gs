@@ -23,6 +23,13 @@ const LOG_FOLDER_NAME = 'MandarinOrder 주문 로그';
 const LOG_FOLDER_PROP = 'LOG_FOLDER_ID';
 // 실패 알림 받을 주소. 비워두면 스크립트를 배포한 계정(시트 소유자)으로 보냄.
 const NOTIFY_EMAIL = '';
+// 실패 알림 메일 최소 간격(분). 시트가 고장 난 동안 주문마다 메일이 가서
+// 하루 메일 한도(개인 계정 100통)를 다 쓰지 않도록 묶는다.
+// 단, Drive 로그 저장까지 실패한 주문은 메일이 유일한 기록이라 간격과 상관없이 보낸다.
+const NOTIFY_MIN_INTERVAL_MIN = 10;
+const NOTIFY_LAST_PROP = 'LAST_FAIL_MAIL_AT';
+// 한 요청 본문 최대 크기. 실제 주문은 2KB 안팎.
+const MAX_PAYLOAD_CHARS = 10000;
 
 const SHEET_HEADER = [
   '번호', '주문자', '주문자 연락처', '받는 분', '받는 분 연락처', '추가연락처',
@@ -34,25 +41,24 @@ function doPost(e) {
     return jsonOut({ ok: false, error: 'no payload' });
   }
   const raw = e.postData.contents;
+  if (raw.length > MAX_PAYLOAD_CHARS) {
+    return jsonOut({ ok: false, error: 'payload too large' });
+  }
   let parsed = null;
-  let parseError = null;
   try {
     parsed = JSON.parse(raw);
   } catch (err) {
-    parseError = 'invalid JSON: ' + err.message;
+    return jsonOut({ ok: false, error: 'invalid JSON: ' + err.message });
   }
+
+  // 0) 주문 형식이 아니면 로그·메일 없이 거절.
+  //    웹훅 주소는 누구나 호출할 수 있어서, 확인 전에 파일을 만들면
+  //    엉뚱한 요청마다 Drive 파일과 알림 메일이 쌓인다.
+  const invalid = validateOrder(parsed);
+  if (invalid) return jsonOut({ ok: false, error: invalid });
 
   // 1) 시트보다 먼저 로그부터 남긴다 (실패해도 주문 처리는 계속)
-  const log = writeOrderLog(parsed, raw);
-
-  if (parseError) {
-    markLog(log, 'rejected', parseError);
-    return jsonOut({ ok: false, error: parseError });
-  }
-  if (!parsed || !Array.isArray(parsed.lines) || parsed.lines.length === 0) {
-    markLog(log, 'rejected', 'no order lines');
-    return jsonOut({ ok: false, error: 'no order lines' });
-  }
+  const log = writeOrderLog(parsed);
 
   // 2) 시트에 저장
   try {
@@ -67,6 +73,25 @@ function doPost(e) {
   }
 }
 
+/**
+ * 주문 페이지가 보내는 형식인지 최소 확인. 문제 있으면 사유 문자열, 정상이면 null.
+ * (주문 페이지 검증보다 느슨하게 — 정상 주문을 막지 않도록)
+ */
+function validateOrder(d) {
+  if (!d || typeof d !== 'object' || Array.isArray(d)) return 'invalid payload';
+  if (!Array.isArray(d.lines) || d.lines.length === 0) return 'no order lines';
+  if (d.lines.length > 10) return 'too many order lines';
+  const linesOk = d.lines.every(function (l) {
+    const qty = Number(l && l.qty);
+    return l && typeof l.product === 'string' && l.product.length > 0 && l.product.length <= 30 &&
+      qty > 0 && qty <= 999;
+  });
+  if (!linesOk) return 'invalid order lines';
+  if (!String(d.orderer_name || '').trim()) return 'missing orderer name';
+  if (String(d.orderer_phone || '').replace(/\D/g, '').length < 9) return 'missing orderer phone';
+  return null;
+}
+
 /** 시트에 주문 행 추가. 실패 시 throw. */
 function appendOrderToSheet(d) {
   const lock = LockService.getScriptLock();
@@ -77,7 +102,9 @@ function appendOrderToSheet(d) {
     const startNo = nextOrderNo(sheet);
     const rows = buildRows(d, startNo);
     if (rows.length === 0) throw new Error('no order lines');
-    rows.forEach(function (row) { sheet.appendRow(row); });
+    // 5kg+10kg 같은 여러 줄을 한 번에 기록 (한 줄씩 쓰다 중간에 실패하면
+    // 앞 줄만 들어간 채 'failed'가 되고, 복구 때 그 줄이 중복으로 들어감)
+    sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
     return { count: rows.length, from: startNo, to: startNo + rows.length - 1 };
   } finally {
     lock.releaseLock();
@@ -157,8 +184,8 @@ function getLogFolder() {
   return folder;
 }
 
-/** 주문 원본을 JSON 파일로 저장. 절대 throw 하지 않음 (실패 시 null). */
-function writeOrderLog(parsed, raw) {
+/** 주문 원본을 JSON 파일로 저장. validateOrder 통과한 주문만. 절대 throw 하지 않음 (실패 시 null). */
+function writeOrderLog(parsed) {
   try {
     const now = new Date();
     const id = Utilities.getUuid();
@@ -171,7 +198,6 @@ function writeOrderLog(parsed, raw) {
       id: id,
       received_at: now.toISOString(),
       payload: parsed,
-      raw: parsed ? undefined : raw, // 파싱 실패 시에만 원문 보관
     }, null, 2);
     const file = getLogFolder().createFile(name, body, MimeType.PLAIN_TEXT);
     file.setDescription('pending');
@@ -196,13 +222,21 @@ function notifyFailure(d, log, msg) {
   try {
     const to = NOTIFY_EMAIL || Session.getEffectiveUser().getEmail();
     if (!to) return;
+    // 로그가 남은 실패는 NOTIFY_MIN_INTERVAL_MIN 에 한 번만 메일 (나머지는 로그에 failed 로 남음)
+    if (log) {
+      const props = PropertiesService.getScriptProperties();
+      const last = Number(props.getProperty(NOTIFY_LAST_PROP) || 0);
+      if (Date.now() - last < NOTIFY_MIN_INTERVAL_MIN * 60 * 1000) return;
+      props.setProperty(NOTIFY_LAST_PROP, String(Date.now()));
+    }
     const lines = (d.lines || []).map(function (l) { return l.product + ' x ' + l.qty; }).join(', ');
     MailApp.sendEmail(to,
       '[감귤 주문] 시트 저장 실패 — ' + (d.orderer_name || '') + ' (' + lines + ')',
       '주문이 스프레드시트에 저장되지 못했습니다.\n' +
       '오류: ' + msg + '\n\n' +
       (log ? '주문 로그는 Drive "' + LOG_FOLDER_NAME + '" 폴더에 저장됨: ' + log.file.getName() + '\n' +
-             '시트 문제를 해결한 뒤 Apps Script에서 restorePendingOrders 를 실행하면 시트에 반영됩니다.\n'
+             '시트 문제를 해결한 뒤 Apps Script에서 restorePendingOrders 를 실행하면 시트에 반영됩니다.\n' +
+             '(메일은 ' + NOTIFY_MIN_INTERVAL_MIN + '분에 한 번만 보냅니다. 그 사이 다른 실패 주문은 checkPendingOrders 로 확인하세요.)\n'
            : '⚠️ Drive 로그 저장도 실패했습니다. 아래 원본을 보관하세요.\n') +
       '\n── 주문 원본 ──\n' + JSON.stringify(d, null, 2));
   } catch (err) {
@@ -229,12 +263,22 @@ function listOrderLogs() {
 /* ───────────────────────── 복구 함수 (편집기에서 실행) ───────────────────────── */
 
 /**
- * 시트 저장에 실패했던 주문(pending/failed)만 골라 원래 시트에 다시 추가.
+ * 시트 저장에 실패했던 주문(failed)만 골라 원래 시트에 다시 추가.
  * 시트 연결 오류가 해결된 뒤 실행.
+ *
+ * 'pending'은 자동으로 넣지 않는다: 처리 중이거나, 시트에는 들어갔는데
+ * 상태 기록만 실패한 경우일 수 있어 다시 넣으면 중복이 된다.
+ * checkPendingOrders 로 목록을 보고 시트에 없을 때만 restoreOrderLog('파일명') 으로 넣는다.
  */
 function restorePendingOrders() {
-  const todo = listOrderLogs().filter(function (x) { return x.status === 'pending' || x.status === 'failed'; });
-  Logger.log('복구 대상: ' + todo.length + '건');
+  const all = listOrderLogs();
+  const todo = all.filter(function (x) { return x.status === 'failed'; });
+  const pending = all.filter(function (x) { return x.status === 'pending'; });
+  Logger.log('복구 대상(failed): ' + todo.length + '건');
+  if (pending.length) {
+    Logger.log('⚠ pending ' + pending.length + '건은 건너뜀 — 시트에 이미 있는지 확인 후 restoreOrderLog 로 개별 복구:');
+    pending.forEach(function (x) { Logger.log('   - ' + x.file.getName()); });
+  }
   todo.forEach(function (x) {
     const log = { id: x.data.id, file: x.file };
     try {
@@ -248,12 +292,26 @@ function restorePendingOrders() {
 }
 
 /**
- * 시트가 삭제·훼손됐을 때: 로그 전체(rejected 제외)로 새 스프레드시트를 만든다.
+ * 로그 파일 하나를 골라 시트에 추가 (pending 건을 확인한 뒤 수동으로 넣을 때).
+ * 편집기에서 실행 전에 아래 FILE_NAME 을 checkPendingOrders 에 나온 파일명으로 바꿔서 실행.
+ */
+function restoreOrderLog(fileName) {
+  const FILE_NAME = fileName || '여기에_파일명.json';
+  const x = listOrderLogs().filter(function (l) { return l.file.getName() === FILE_NAME; })[0];
+  if (!x) { Logger.log('로그 파일을 찾지 못함: ' + FILE_NAME); return; }
+  if (x.status === 'saved') { Logger.log('이미 시트에 저장된 주문(saved) — 건너뜀: ' + x.file.getDescription()); return; }
+  const saved = appendOrderToSheet(x.data.payload);
+  markLog({ id: x.data.id, file: x.file }, 'saved', '수동 복구, 번호 ' + saved.from + (saved.to !== saved.from ? '~' + saved.to : ''));
+  Logger.log('✔ ' + FILE_NAME + ' → 번호 ' + saved.from);
+}
+
+/**
+ * 시트가 삭제·훼손됐을 때: 로그 전체로 새 스프레드시트를 만든다.
  * 원본은 건드리지 않음. 번호는 1부터 다시 매김.
  * ※ 입금 확인/입금일/배송일 등 시트에서 직접 입력한 값은 로그에 없으므로 복구되지 않음.
  */
 function rebuildSheetFromLogs() {
-  const logs = listOrderLogs().filter(function (x) { return x.status !== 'rejected'; });
+  const logs = listOrderLogs();
   const title = SHEET_NAME + ' (로그 복구 ' +
     Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyy-MM-dd HH:mm') + ')';
   const ss = SpreadsheetApp.create(title);
@@ -290,12 +348,16 @@ function setupLogging() {
   Logger.log('실패 알림 주소: ' + to + ' (남은 메일 할당량 ' + MailApp.getRemainingDailyQuota() + ')');
 }
 
-/** 미반영(pending/failed) 주문이 있는지 확인용. */
+/** 미반영(failed / pending) 주문이 있는지 확인용. */
 function checkPendingOrders() {
   const logs = listOrderLogs();
-  const bad = logs.filter(function (x) { return x.status === 'pending' || x.status === 'failed'; });
-  Logger.log('전체 로그 ' + logs.length + '건, 미반영 ' + bad.length + '건');
-  bad.forEach(function (x) { Logger.log(' - ' + x.file.getName() + ' : ' + x.file.getDescription()); });
+  const failed = logs.filter(function (x) { return x.status === 'failed'; });
+  const pending = logs.filter(function (x) { return x.status === 'pending'; });
+  Logger.log('전체 로그 ' + logs.length + '건 / failed ' + failed.length + '건 / pending ' + pending.length + '건');
+  failed.forEach(function (x) { Logger.log(' ✘ failed  ' + x.file.getName() + ' : ' + x.file.getDescription()); });
+  pending.forEach(function (x) { Logger.log(' ? pending ' + x.file.getName() + ' (시트에 이미 있는지 확인 필요)'); });
+  if (failed.length) Logger.log('→ failed 는 restorePendingOrders 로 복구');
+  if (pending.length) Logger.log('→ pending 은 시트에 없을 때만 restoreOrderLog 로 하나씩 복구');
 }
 
 function joinAddr(addr, detail) {
@@ -321,8 +383,9 @@ function doGet(e) {
 }
 
 /**
- * 편집기에서 직접 실행해 동작 확인용.
- * Apps Script 편집기 > 함수 선택: testAppend > 실행
+ * 처음 설치할 때 편집기에서 직접 실행해 동작 확인용.
+ * ⚠️ 실제 주문 시트에 "테스트" 행을 추가하고 주문 번호도 하나 씀.
+ *    주문을 받고 있는 중이면 실행하지 말고 setupLogging 으로 권한만 승인할 것.
  */
 function testAppend() {
   const sample = {
