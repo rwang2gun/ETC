@@ -1167,6 +1167,26 @@
     font-size: 22px; line-height: 1; color: var(--ink); cursor: pointer;
   }
 
+  /* 주문 보내는 동안 화면 잠금 */
+  .submit-lock {
+    position: absolute; inset: 0; z-index: 170;
+    background: rgba(250,246,239,.72);
+    display: flex; align-items: center; justify-content: center;
+    animation: fadeIn .15s ease;
+  }
+  .submit-lock-box {
+    display: flex; align-items: center; gap: 10px;
+    background: white; border: 1.5px solid var(--line); border-radius: 999px;
+    padding: 12px 18px; font-size: calc(15px * var(--fs-scale)); font-weight: 600; color: var(--ink);
+    box-shadow: var(--shadow-md);
+  }
+  .submit-spinner {
+    width: 18px; height: 18px; border-radius: 50%;
+    border: 2.5px solid var(--line); border-top-color: var(--orange);
+    animation: spin .8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
   /* 상세 주소 빈칸 확인 팝업 */
   .confirm-scrim {
     position: absolute; inset: 0; z-index: 150;

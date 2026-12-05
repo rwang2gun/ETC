@@ -12,11 +12,13 @@ function SiteFooterA() {
 }
 
 // 송금 앱(토스 등)이 클립보드에서 은행·계좌를 알아보도록 은행명과 금액을 같이 복사
-function copyAccountA(total, showToast) {
+// 실제로 복사됐을 때만 '복사했어요' (실패하면 예전 클립보드 내용이 송금 앱에 들어갈 수 있어서)
+async function copyAccountA(total, showToast) {
   const text = total > 0
     ? `농협 352-1850-9917-13 ${formatWon(total)}원`
     : '농협 352-1850-9917-13';
-  if (navigator.clipboard) navigator.clipboard.writeText(text).catch(()=>{});
+  const ok = await window.copyText(text);
+  if (!ok) { showToast('복사가 안 됐어요. 계좌번호를 직접 적어 주세요'); return; }
   showToast(total > 0 ? '계좌번호와 금액을 복사했어요' : '계좌번호가 복사됐어요');
 }
 
@@ -28,6 +30,8 @@ function VariantA() {
   const [toastShow, setToastShow] = useStateA(false);
   const [success, setSuccess] = useStateA(false);
   const [submitting, setSubmitting] = useStateA(false);
+  const orderRef = useRefA({ id: null, sig: '' });   // 재시도 때 같은 주문 ID를 쓰기 위한 기억
+  const [successSnap, setSuccessSnap] = useStateA(null);  // 접수된 주문 내용 (완료 화면용)
   // 가상 키보드가 떠 있는 동안 하단 버튼을 숨겨 입력칸을 가리지 않게.
   // 아이폰은 키보드를 내려도 포커스가 남는 경우가 있어서 포커스만으로 판단하지 않고
   // visualViewport 높이로 키보드가 실제로 떠 있는지 함께 본다.
@@ -119,14 +123,16 @@ function VariantA() {
   const fieldEl = (name) => document.querySelector(`.v-a [data-field="${name}"]`);
 
   // 비어 있는 칸 중 화면에서 가장 위에 있는 것 (페이지 순서대로 검사)
-  const digits = (v) => v.replace(/\D/g, '').length;
+  const phoneMsg = (who, v) => v.trim()
+    ? `${who} 휴대폰 번호를 확인해 주세요 (010은 11자리)`
+    : `${who} 휴대폰 번호를 입력해 주세요`;
   const firstMissing = () => {
     if (s.orderer.name.trim().length < 2) return { field: 'orderer-name', focus: true, msg: '주문하시는 분 이름을 입력해 주세요' };
-    if (digits(s.orderer.phone) < 10) return { field: 'orderer-phone', focus: true, msg: '주문하시는 분 휴대폰 번호를 입력해 주세요' };
+    if (!window.isValidPhone(s.orderer.phone)) return { field: 'orderer-phone', focus: true, msg: phoneMsg('주문하시는 분', s.orderer.phone) };
     if (!s.receiver.zip) return { field: 'addr-search', focus: false, msg: '주소 검색 버튼을 눌러 주소를 찾아 주세요' };
     if (!s.selfReceive) {
       if (s.receiver.name.trim().length < 2) return { field: 'receiver-name', focus: true, msg: '받는 분 이름을 입력해 주세요' };
-      if (digits(s.receiver.phone) < 10) return { field: 'receiver-phone', focus: true, msg: '받는 분 휴대폰 번호를 입력해 주세요' };
+      if (!window.isValidPhone(s.receiver.phone)) return { field: 'receiver-phone', focus: true, msg: phoneMsg('받는 분', s.receiver.phone) };
     }
     if (s.depositor.trim().length < 2) return { field: 'depositor', focus: true, msg: '입금자명을 입력해 주세요' };
     if (!s.agreed) return { field: 'consent', focus: false, msg: '개인정보 수집 · 이용에 동의해 주세요' };
@@ -162,14 +168,28 @@ function VariantA() {
 
   const doSubmit = async () => {
     if (submitting) return;
+    // 누른 순간의 주문 내용을 고정 (보내는 사이 입력이 바뀌어도 시트·완료 화면이 같은 내용)
+    const snap = {
+      qty: { ...s.qty }, total: s.total, totalCount: s.totalCount,
+      orderer: { ...s.orderer }, receiver: { ...s.receiver },
+      selfReceive: s.selfReceive, depositor: s.depositor,
+    };
+    // 같은 내용으로 다시 누르면 같은 주문 ID (서버가 중복 저장을 막음),
+    // 내용을 고쳐서 누르면 새 주문 ID (고친 내용이 '이미 저장됨'으로 묻히지 않게)
+    const sig = JSON.stringify(snap);
+    if (!orderRef.current.id || orderRef.current.sig !== sig) {
+      orderRef.current = { id: window.newOrderId(), sig };
+    }
     setSubmitting(true);
-    const r = await window.submitOrderToSheet(s, 'A');
+    const r = await window.submitOrderToSheet({ ...snap, orderId: orderRef.current.id }, 'A');
     setSubmitting(false);
-    if (r.ok) setSuccess(true);
-    else showToast('전송에 실패했어요. 잠시 후 다시 시도해 주세요');
+    if (r.ok) { setSuccessSnap(snap); setSuccess(true); }
+    else showToast('주문 접수를 확인하지 못했어요. 다시 눌러 주세요 (두 번 접수되지 않아요)');
   };
 
   const onNewOrder = () => {
+    orderRef.current = { id: null, sig: '' };
+    setSuccessSnap(null);
     s.setQty({ kg10: 0, kg5: 0 });
     s.setOrderer({ name: '', phone: '', zip: '', addr: '', detail: '' });
     s.setSelfReceive(false);
@@ -399,6 +419,16 @@ function VariantA() {
       <window.AddressModal open={addrOpen} onClose={() => setAddrOpen(false)} onPick={onPickAddr} />
       <Toast message={toastMsg} show={toastShow} />
 
+      {/* 주문 보내는 동안 화면 잠금 (입력·수량 변경 막기) */}
+      {submitting && (
+        <div className="submit-lock" role="status" aria-live="polite">
+          <div className="submit-lock-box">
+            <div className="submit-spinner" />
+            주문을 보내는 중이에요…
+          </div>
+        </div>
+      )}
+
       {aboutOpen && (
         <div className="confirm-scrim" role="dialog" aria-modal="true" aria-label="성전귤이란?" onClick={() => setAboutOpen(false)}>
           <div className="confirm-box about-box" onClick={e => e.stopPropagation()}>
@@ -438,7 +468,7 @@ function VariantA() {
       )}
 
       {success && (
-        <SuccessScreenA state={s} onNewOrder={onNewOrder} showToast={showToast} />
+        <SuccessScreenA state={successSnap || s} onNewOrder={onNewOrder} showToast={showToast} />
       )}
     </div>
   );

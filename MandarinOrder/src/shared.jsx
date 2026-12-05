@@ -9,11 +9,20 @@ const PRODUCTS = {
     desc: '선물용 · 30~35개 · 균일 사이즈 · 스티로폼 박스', size: '5kg · 30~35과' },
 };
 
+// 휴대폰 번호 표시: 010은 3-4-4, 예전 10자리 번호(011·016 등)는 3-3-4
 function formatPhone(raw) {
   const d = (raw || '').replace(/\D/g, '').slice(0, 11);
   if (d.length < 4) return d;
+  if (d.length === 10 && !d.startsWith('010')) return `${d.slice(0,3)}-${d.slice(3,6)}-${d.slice(6)}`;
   if (d.length < 8) return `${d.slice(0,3)}-${d.slice(3)}`;
   return `${d.slice(0,3)}-${d.slice(3,7)}-${d.slice(7)}`;
+}
+
+// 휴대폰 번호 확인: 010은 11자리, 011·016·017·018·019는 10~11자리
+function isValidPhone(v) {
+  const d = String(v || '').replace(/\D/g, '');
+  if (/^010\d{8}$/.test(d)) return true;
+  return /^01[16789]\d{7,8}$/.test(d);
 }
 
 function formatWon(n) {
@@ -66,13 +75,13 @@ function useOrderState() {
 
   const isValid = totalCount > 0
     && orderer.name.trim().length >= 2
-    && orderer.phone.replace(/\D/g, '').length >= 10
+    && isValidPhone(orderer.phone)
     // 주소는 받는 곳에서만 받는다 (본인 수령이어도 receiver.zip/addr/detail 사용)
     // 상세 주소는 비어도 되지만, 비어 있으면 제출 시 확인 팝업을 띄운다 (variantA)
     && receiver.zip.length > 0
     && (selfReceive || (
       receiver.name.trim().length >= 2 &&
-      receiver.phone.replace(/\D/g, '').length >= 10
+      isValidPhone(receiver.phone)
     ))
     && depositor.trim().length >= 2
     && agreed;
@@ -239,7 +248,28 @@ function buildShareText(s) {
 const PAGE_URL = () => location.origin + location.pathname;
 
 // 공유창(Web Share) → 실패/미지원이면 copyText를 클립보드에 복사
-async function shareOrCopy(data, copyText) {
+// 클립보드 복사. 실제로 복사됐으면 true (clipboard API가 막힌 인앱 브라우저는 예전 방식으로 재시도)
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (e) { /* 아래 방식으로 재시도 */ }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return !!ok;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function shareOrCopy(data, textToCopy) {
   if (navigator.share) {
     try {
       await navigator.share(data);
@@ -249,19 +279,7 @@ async function shareOrCopy(data, copyText) {
       // 그 외 실패는 복사로 대체
     }
   }
-  try {
-    await navigator.clipboard.writeText(copyText);
-    return 'copied';
-  } catch (e) {
-    // clipboard API가 막힌 인앱 브라우저 대비
-    const ta = document.createElement('textarea');
-    ta.value = copyText; ta.setAttribute('readonly', '');
-    ta.style.position = 'fixed'; ta.style.opacity = '0';
-    document.body.appendChild(ta); ta.select();
-    const ok = document.execCommand('copy');
-    document.body.removeChild(ta);
-    return ok ? 'copied' : 'failed';
-  }
+  return (await copyText(textToCopy)) ? 'copied' : 'failed';
 }
 
 async function shareOrderWithToast(s, showToast) {
@@ -363,6 +381,14 @@ async function saveCardImage(img) {
   }
 }
 
+// 주문 1건마다 한 번 만들어 재시도 때도 같은 값을 보낸다 → 서버가 중복 저장을 막음
+function newOrderId() {
+  if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+  const r = () => Math.random().toString(16).slice(2, 10);
+  return `${Date.now().toString(16)}-${r()}-${r()}`;
+}
+
+// state.orderId 를 함께 받는다 (없으면 중복 방지 없이 전송 — 옛 Apps Script와도 호환)
 async function submitOrderToSheet(state, variant) {
   const endpoint = window.SHEET_ENDPOINT;
   const lines = [];
@@ -382,6 +408,7 @@ async function submitOrderToSheet(state, variant) {
   }
   const payload = {
     variant,
+    order_id: state.orderId || undefined,
     timestamp: new Date().toISOString(),
     lines,
     qty_5kg: state.qty.kg5,
@@ -416,8 +443,12 @@ async function submitOrderToSheet(state, variant) {
       body: JSON.stringify(payload),
     });
     if (!res.ok) throw new Error('HTTP ' + res.status);
-    const data = await res.json().catch(() => ({ ok: true }));
-    return data.ok === false ? { ok: false, error: data.error } : { ok: true };
+    // 서버가 저장을 확인해 준 경우({ok:true} JSON)만 성공. 그 외(빈 응답·HTML 오류 페이지 등)는
+    // 실패로 보고 다시 누르게 한다 — order_id 덕분에 이미 저장됐어도 중복 저장되지 않음.
+    let data = null;
+    try { data = await res.json(); } catch (e) { throw new Error('응답을 확인하지 못함'); }
+    if (!data || data.ok !== true) return { ok: false, error: (data && data.error) || '저장 확인 실패' };
+    return { ok: true, duplicate: !!data.duplicate };
   } catch (e) {
     console.error('[MandarinOrder] 주문 전송 실패', e);
     return { ok: false, error: String(e) };
@@ -427,5 +458,5 @@ async function submitOrderToSheet(state, variant) {
 Object.assign(window, {
   PRODUCTS, formatPhone, formatWon, useCountUp, useOrderState,
   AddressModal, Toast, StatusBar, PhoneFrame, Stepper, AnimatedWon,
-  IconCopy, IconSearch, IconCheck, submitOrderToSheet, fullAddress, shareOrderWithToast, sharePageWithToast, makeOrderCardImage, saveCardImage,
+  IconCopy, IconSearch, IconCheck, submitOrderToSheet, newOrderId, fullAddress, copyText, isValidPhone, shareOrderWithToast, sharePageWithToast, makeOrderCardImage, saveCardImage,
 });
