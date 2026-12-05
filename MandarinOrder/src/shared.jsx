@@ -87,7 +87,31 @@ function useOrderState() {
 }
 
 // ---------- Address search modal (Kakao Postcode embed) ----------
-// onPick 콜백은 기존 인터페이스 유지: { zip, main } — variant 코드 변경 불필요
+// 도로명 주소 참고항목: " (영덕동, 광교레이크스위첸)" — 카카오 우편번호 공식 가이드 예시 규칙
+//  - 법정동명이 '동/로/가'로 끝나면 추가 (법정리는 제외)
+//  - 공동주택(아파트 등)이면 건물명 추가
+function roadExtra(data) {
+  const parts = [];
+  if (data.bname && /[동로가]$/.test(data.bname)) parts.push(data.bname);
+  if (data.buildingName && data.apartment === 'Y') {
+    // 건물명 끝의 영문 표기 "(GWANGGYO LAKE SWITZEN)"는 배송 주소에 불필요해서 뗌
+    parts.push(data.buildingName.replace(/\s*\([A-Za-z0-9 .,'&-]+\)\s*$/, ''));
+  }
+  return parts.length ? ` (${parts.join(', ')})` : '';
+}
+
+// 배송 주소 한 줄로: 도로명 주소 표기 규칙 "도로명주소, 상세주소 (참고항목)"
+//  예) 경기 용인시 기흥구 흥덕2로117번길 14, 602동 1001호 (영덕동, 광교레이크스위첸)
+//  지번 주소는 "지번주소 상세주소"
+function fullAddress(r) {
+  const base = (r.addr || '').trim();
+  const detail = (r.detail || '').trim();
+  if (!base) return detail;
+  if (r.isRoad === false) return detail ? `${base} ${detail}` : base;
+  return base + (detail ? `, ${detail}` : '') + (r.extra || '');
+}
+
+// onPick: { zip, main, extra, isRoad }
 function AddressModal({ open, onClose, onPick, theme = 'a' }) {
   const containerRef = useRef();
 
@@ -106,9 +130,12 @@ function AddressModal({ open, onClose, onPick, theme = 'a' }) {
 
     new kakao.Postcode({
       oncomplete: (data) => {
+        // 참고항목(괄호)은 따로 보관 → 상세 주소 뒤에 붙이기 위해 (fullAddress)
         onPick({
           zip: data.zonecode,
           main: data.roadAddress || data.jibunAddress,
+          extra: data.roadAddress ? roadExtra(data) : '',
+          isRoad: !!data.roadAddress,
         });
       },
       width: '100%',
@@ -364,15 +391,17 @@ async function submitOrderToSheet(state, variant) {
     orderer_phone: state.orderer.phone,
     // 주문자 주소는 더 이상 받지 않는다. 배포된 Code.gs가 본인 수령일 때
     // orderer_addr를 배송지로 쓰므로, 그 경우에만 받는 곳 주소를 같이 넣어 호환 유지.
+    // 주소는 "도로명, 상세 (참고항목)" 한 줄로 완성해서 addr에 넣고 detail은 비움.
+    // 배포된 Code.gs가 addr + ' ' + detail 로 합치기 때문 (재배포 없이 순서 유지)
     orderer_zip: state.selfReceive ? state.receiver.zip : '',
-    orderer_addr: state.selfReceive ? state.receiver.addr : '',
-    orderer_detail: state.selfReceive ? state.receiver.detail : '',
+    orderer_addr: state.selfReceive ? fullAddress(state.receiver) : '',
+    orderer_detail: '',
     self_receive: state.selfReceive,
     receiver_name: state.selfReceive ? state.orderer.name : state.receiver.name,
     receiver_phone: state.selfReceive ? state.orderer.phone : state.receiver.phone,
     receiver_zip: state.receiver.zip,
-    receiver_addr: state.receiver.addr,
-    receiver_detail: state.receiver.detail,
+    receiver_addr: fullAddress(state.receiver),
+    receiver_detail: '',
     depositor: state.depositor,
   };
   if (!endpoint) {
@@ -398,5 +427,5 @@ async function submitOrderToSheet(state, variant) {
 Object.assign(window, {
   PRODUCTS, formatPhone, formatWon, useCountUp, useOrderState,
   AddressModal, Toast, StatusBar, PhoneFrame, Stepper, AnimatedWon,
-  IconCopy, IconSearch, IconCheck, submitOrderToSheet, shareOrderWithToast, sharePageWithToast, makeOrderCardImage, saveCardImage,
+  IconCopy, IconSearch, IconCheck, submitOrderToSheet, fullAddress, shareOrderWithToast, sharePageWithToast, makeOrderCardImage, saveCardImage,
 });
