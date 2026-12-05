@@ -75,7 +75,7 @@ function VariantA() {
     if (addrTarget === 'orderer') {
       s.setOrderer(o => ({ ...o, zip: a.zip, addr: a.main }));
     } else {
-      s.setReceiver(r => ({ ...r, zip: a.zip, addr: a.main }));
+      s.setReceiver(r => ({ ...r, zip: a.zip, addr: a.main, extra: a.extra || '', isRoad: a.isRoad }));
     }
     setAddrOpen(false);
   };
@@ -173,7 +173,7 @@ function VariantA() {
     s.setQty({ kg10: 0, kg5: 0 });
     s.setOrderer({ name: '', phone: '', zip: '', addr: '', detail: '' });
     s.setSelfReceive(false);
-    s.setReceiver({ name: '', zip: '', addr: '', detail: '', phone: '' });
+    s.setReceiver({ name: '', zip: '', addr: '', extra: '', detail: '', phone: '' });
     s.setDepositor('');
     s.setAgreed(false);
     setSuccess(false);
@@ -320,7 +320,7 @@ function VariantA() {
             </div>
             <div>
               <label className="field-label">기본 주소</label>
-              <input className="input" placeholder="주소 검색 후 자동 입력돼요" readOnly value={s.receiver.addr} />
+              <input className="input" placeholder="주소 검색 후 자동 입력돼요" readOnly value={(s.receiver.addr || '') + (s.receiver.extra || '')} />
             </div>
             <div>
               <label className="field-label">상세 주소</label>
@@ -428,7 +428,7 @@ function VariantA() {
           <div className="confirm-box">
             <h3>상세 주소가 비어 있어요</h3>
             <p>아래 주소로 보내드려도 될지 확인해 주세요.</p>
-            <div className="confirm-addr">[{s.receiver.zip}] {s.receiver.addr}</div>
+            <div className="confirm-addr">[{s.receiver.zip}] {window.fullAddress(s.receiver)}</div>
             <div className="confirm-actions">
               <button className="cta" onClick={onConfirmSubmit}>주문 완료하기</button>
               <button className="secondary-btn" onClick={onGoEditDetail}>수정하러 가기</button>
@@ -487,7 +487,7 @@ function SuccessScreenA({ state: s, onNewOrder, showToast }) {
           <h4>받는 곳</h4>
           <div className="row"><span className="k">받는 분</span><span className="v">{s.selfReceive ? s.orderer.name : s.receiver.name}</span></div>
           <div className="row"><span className="k">연락처</span><span className="v">{s.selfReceive ? s.orderer.phone : s.receiver.phone}</span></div>
-          <div className="row"><span className="k">주소</span><span className="v" style={{ maxWidth: '60%' }}>{`[${s.receiver.zip}] ${s.receiver.addr} ${s.receiver.detail}`}</span></div>
+          <div className="row"><span className="k">주소</span><span className="v" style={{ maxWidth: '60%' }}>{`[${s.receiver.zip}] ${window.fullAddress(s.receiver)}`}</span></div>
         </div>
 
         <div className="summary" style={{ background: 'rgba(245,146,62,.08)', borderColor: 'rgba(245,146,62,.3)' }}>
