@@ -191,7 +191,7 @@ function VariantA() {
             제주 성전 농장
           </span>
           <h1>2026 제주 성전 <span className="orange">귤</span> 주문</h1>
-          <p className="sub"><b>첫 발송</b> 2026.12.15</p>
+          <p className="sub"><b>첫 발송</b> 2026.12.14</p>
           <div className="hero-photo">
             <img className="hero-photo-img" src="img/farm.jpg" alt="제주 성전 농장 귤밭" />
             <span className="cap">제주 성전 농장</span>
