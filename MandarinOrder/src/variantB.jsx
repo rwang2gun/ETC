@@ -59,7 +59,7 @@ function VariantB() {
           <h1>올해의 귤,<br/>수확의 순간.</h1>
           <div className="rule" />
           <div className="meta">
-            <div><span className="k">SEASON</span><span className="v">2026.12.15 —</span></div>
+            <div><span className="k">SEASON</span><span className="v">2026.12.14 —</span></div>
             <div><span className="k">HARVEST</span><span className="v">주문 당일 · 2일 내 발송</span></div>
             <div><span className="k">ORIGIN</span><span className="v">제주 성전 농장 직배송</span></div>
           </div>
