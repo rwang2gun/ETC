@@ -6,62 +6,99 @@
  *
  * 폼 페이로드의 lines[] 배열을 순회하며 한 라인당 한 행씩 append.
  * 5kg + 10kg 동시 주문 시 2행이 추가됨.
+ *
+ * 주문 로그(복구용):
+ *   시트에 쓰기 "전에" 주문 원본을 Google Drive 폴더(LOG_FOLDER_NAME)에
+ *   주문 1건당 JSON 파일 1개로 저장한다. 시트와는 별개 파일이라
+ *   시트 연결 오류·시트/탭 삭제가 나도 주문 기록은 남는다.
+ *   - 시트 저장 성공 → 로그 파일 설명에 "saved ..." 기록
+ *   - 시트 저장 실패 → "failed ..." 기록 + 관리자에게 주문 내용 이메일
+ *   복구 함수: restorePendingOrders(), rebuildSheetFromLogs() (README 참고)
  */
 
 const SPREADSHEET_ID = '1qleFt66NoZgMmEnuXUdFuiHzYjrrTDpslIHRdQTOF8o';
 const SHEET_NAME = '2026 감귤 주문';
 
+const LOG_FOLDER_NAME = 'MandarinOrder 주문 로그';
+const LOG_FOLDER_PROP = 'LOG_FOLDER_ID';
+// 실패 알림 받을 주소. 비워두면 스크립트를 배포한 계정(시트 소유자)으로 보냄.
+const NOTIFY_EMAIL = '';
+
+const SHEET_HEADER = [
+  '번호', '주문자', '주문자 연락처', '받는 분', '받는 분 연락처', '추가연락처',
+  '받는 분 주소', '상품 종류', '수량', '금액', '입금자명', '입금 확인', '입금일', '배송일',
+];
+
 function doPost(e) {
+  if (!e || !e.postData || !e.postData.contents) {
+    return jsonOut({ ok: false, error: 'no payload' });
+  }
+  const raw = e.postData.contents;
   let parsed = null;
+  let parseError = null;
   try {
-    if (!e || !e.postData || !e.postData.contents) {
-      return jsonOut({ ok: false, error: 'no payload' });
-    }
-    parsed = JSON.parse(e.postData.contents);
+    parsed = JSON.parse(raw);
   } catch (err) {
-    return jsonOut({ ok: false, error: 'invalid JSON: ' + err.message });
+    parseError = 'invalid JSON: ' + err.message;
   }
 
+  // 1) 시트보다 먼저 로그부터 남긴다 (실패해도 주문 처리는 계속)
+  const log = writeOrderLog(parsed, raw);
+
+  if (parseError) {
+    markLog(log, 'rejected', parseError);
+    return jsonOut({ ok: false, error: parseError });
+  }
+  if (!parsed || !Array.isArray(parsed.lines) || parsed.lines.length === 0) {
+    markLog(log, 'rejected', 'no order lines');
+    return jsonOut({ ok: false, error: 'no order lines' });
+  }
+
+  // 2) 시트에 저장
+  try {
+    const saved = appendOrderToSheet(parsed);
+    markLog(log, 'saved', '번호 ' + saved.from + (saved.to !== saved.from ? '~' + saved.to : ''));
+    return jsonOut({ ok: true, rows: saved.count, order_id: log ? log.id : null });
+  } catch (err) {
+    const msg = String(err && err.message || err);
+    markLog(log, 'failed', msg);
+    notifyFailure(parsed, log, msg);
+    return jsonOut({ ok: false, error: msg });
+  }
+}
+
+/** 시트에 주문 행 추가. 실패 시 throw. */
+function appendOrderToSheet(d) {
   const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) throw new Error('lock timeout');
   try {
-    lock.waitLock(20000);
-  } catch (err) {
-    return jsonOut({ ok: false, error: 'lock timeout' });
-  }
-
-  try {
-    const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
-    const sheet = ss.getSheetByName(SHEET_NAME);
-    if (!sheet) {
-      return jsonOut({ ok: false, error: 'sheet not found: ' + SHEET_NAME });
-    }
-    const rows = buildRows(sheet, parsed);
-    if (rows.length === 0) {
-      return jsonOut({ ok: false, error: 'no order lines' });
-    }
+    const sheet = SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName(SHEET_NAME);
+    if (!sheet) throw new Error('sheet not found: ' + SHEET_NAME);
+    const startNo = nextOrderNo(sheet);
+    const rows = buildRows(d, startNo);
+    if (rows.length === 0) throw new Error('no order lines');
     rows.forEach(function (row) { sheet.appendRow(row); });
-    return jsonOut({ ok: true, rows: rows.length });
-  } catch (err) {
-    return jsonOut({ ok: false, error: String(err && err.message || err) });
+    return { count: rows.length, from: startNo, to: startNo + rows.length - 1 };
   } finally {
     lock.releaseLock();
   }
 }
 
-function buildRows(sheet, d) {
+// 마지막 데이터 행에서 번호 가져오기 (헤더만 있으면 1부터)
+function nextOrderNo(sheet) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return 1;
+  const lastNoCell = sheet.getRange(lastRow, 1).getValue();
+  const parsedNo = (typeof lastNoCell === 'number')
+    ? lastNoCell
+    : parseInt(String(lastNoCell).replace(/[^\d]/g, ''), 10);
+  return (!isNaN(parsedNo) && parsedNo > 0) ? parsedNo + 1 : 1;
+}
+
+function buildRows(d, startNo) {
   const lines = Array.isArray(d.lines) ? d.lines : [];
   if (lines.length === 0) return [];
-
-  // 마지막 데이터 행에서 번호 가져오기 (헤더만 있으면 1부터)
-  const lastRow = sheet.getLastRow();
-  let nextNo = 1;
-  if (lastRow >= 2) {
-    const lastNoCell = sheet.getRange(lastRow, 1).getValue();
-    const parsedNo = (typeof lastNoCell === 'number')
-      ? lastNoCell
-      : parseInt(String(lastNoCell).replace(/[^\d]/g, ''), 10);
-    if (!isNaN(parsedNo) && parsedNo > 0) nextNo = parsedNo + 1;
-  }
+  let nextNo = startNo;
 
   const ordererName = String(d.orderer_name || '').trim();
   const ordererPhone = String(d.orderer_phone || '').trim();
@@ -96,6 +133,158 @@ function buildRows(sheet, d) {
     ];
     return row;
   });
+}
+
+/* ───────────────────────── 주문 로그 ───────────────────────── */
+
+function getLogFolder() {
+  const props = PropertiesService.getScriptProperties();
+  const id = props.getProperty(LOG_FOLDER_PROP);
+  if (id) {
+    try {
+      const f = DriveApp.getFolderById(id);
+      if (!f.isTrashed()) return f;
+    } catch (err) { /* 삭제됨 → 아래에서 다시 찾거나 생성 */ }
+  }
+  const it = DriveApp.getFoldersByName(LOG_FOLDER_NAME);
+  let folder = null;
+  while (it.hasNext()) {
+    const f = it.next();
+    if (!f.isTrashed()) { folder = f; break; }
+  }
+  if (!folder) folder = DriveApp.createFolder(LOG_FOLDER_NAME);
+  props.setProperty(LOG_FOLDER_PROP, folder.getId());
+  return folder;
+}
+
+/** 주문 원본을 JSON 파일로 저장. 절대 throw 하지 않음 (실패 시 null). */
+function writeOrderLog(parsed, raw) {
+  try {
+    const now = new Date();
+    const id = Utilities.getUuid();
+    const stamp = Utilities.formatDate(now, 'Asia/Seoul', 'yyyyMMdd-HHmmss');
+    const who = parsed && parsed.orderer_name
+      ? String(parsed.orderer_name).replace(/[\\/:*?"<>|\s]+/g, '').slice(0, 20)
+      : 'unknown';
+    const name = stamp + '_' + who + '_' + id.slice(0, 8) + '.json';
+    const body = JSON.stringify({
+      id: id,
+      received_at: now.toISOString(),
+      payload: parsed,
+      raw: parsed ? undefined : raw, // 파싱 실패 시에만 원문 보관
+    }, null, 2);
+    const file = getLogFolder().createFile(name, body, MimeType.PLAIN_TEXT);
+    file.setDescription('pending');
+    return { id: id, file: file };
+  } catch (err) {
+    console.error('order log write failed: ' + err);
+    return null;
+  }
+}
+
+function markLog(log, status, detail) {
+  if (!log) return;
+  try {
+    log.file.setDescription(status + (detail ? ' | ' + detail : '') +
+      ' | ' + Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyy-MM-dd HH:mm:ss'));
+  } catch (err) {
+    console.error('order log mark failed: ' + err);
+  }
+}
+
+function notifyFailure(d, log, msg) {
+  try {
+    const to = NOTIFY_EMAIL || Session.getEffectiveUser().getEmail();
+    if (!to) return;
+    const lines = (d.lines || []).map(function (l) { return l.product + ' x ' + l.qty; }).join(', ');
+    MailApp.sendEmail(to,
+      '[감귤 주문] 시트 저장 실패 — ' + (d.orderer_name || '') + ' (' + lines + ')',
+      '주문이 스프레드시트에 저장되지 못했습니다.\n' +
+      '오류: ' + msg + '\n\n' +
+      (log ? '주문 로그는 Drive "' + LOG_FOLDER_NAME + '" 폴더에 저장됨: ' + log.file.getName() + '\n' +
+             '시트 문제를 해결한 뒤 Apps Script에서 restorePendingOrders 를 실행하면 시트에 반영됩니다.\n'
+           : '⚠️ Drive 로그 저장도 실패했습니다. 아래 원본을 보관하세요.\n') +
+      '\n── 주문 원본 ──\n' + JSON.stringify(d, null, 2));
+  } catch (err) {
+    console.error('failure notify failed: ' + err);
+  }
+}
+
+/** 로그 폴더의 주문 로그를 오래된 순으로 반환. */
+function listOrderLogs() {
+  const out = [];
+  const it = getLogFolder().getFiles();
+  while (it.hasNext()) {
+    const file = it.next();
+    if (!/\.json$/.test(file.getName())) continue;
+    let data = null;
+    try { data = JSON.parse(file.getBlob().getDataAsString('UTF-8')); } catch (err) { /* skip */ }
+    if (!data || !data.payload) continue;
+    out.push({ file: file, data: data, status: String(file.getDescription() || 'pending').split(' ')[0] });
+  }
+  out.sort(function (a, b) { return a.data.received_at < b.data.received_at ? -1 : 1; });
+  return out;
+}
+
+/* ───────────────────────── 복구 함수 (편집기에서 실행) ───────────────────────── */
+
+/**
+ * 시트 저장에 실패했던 주문(pending/failed)만 골라 원래 시트에 다시 추가.
+ * 시트 연결 오류가 해결된 뒤 실행.
+ */
+function restorePendingOrders() {
+  const todo = listOrderLogs().filter(function (x) { return x.status === 'pending' || x.status === 'failed'; });
+  Logger.log('복구 대상: ' + todo.length + '건');
+  todo.forEach(function (x) {
+    const log = { id: x.data.id, file: x.file };
+    try {
+      const saved = appendOrderToSheet(x.data.payload);
+      markLog(log, 'saved', '복구, 번호 ' + saved.from + (saved.to !== saved.from ? '~' + saved.to : ''));
+      Logger.log('✔ ' + x.file.getName() + ' → 번호 ' + saved.from);
+    } catch (err) {
+      Logger.log('✘ ' + x.file.getName() + ': ' + err);
+    }
+  });
+}
+
+/**
+ * 시트가 삭제·훼손됐을 때: 로그 전체(rejected 제외)로 새 스프레드시트를 만든다.
+ * 원본은 건드리지 않음. 번호는 1부터 다시 매김.
+ * ※ 입금 확인/입금일/배송일 등 시트에서 직접 입력한 값은 로그에 없으므로 복구되지 않음.
+ */
+function rebuildSheetFromLogs() {
+  const logs = listOrderLogs().filter(function (x) { return x.status !== 'rejected'; });
+  const title = SHEET_NAME + ' (로그 복구 ' +
+    Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyy-MM-dd HH:mm') + ')';
+  const ss = SpreadsheetApp.create(title);
+  const sheet = ss.getSheets()[0];
+  sheet.setName(SHEET_NAME);
+
+  const header = SHEET_HEADER.concat(['접수 시각', '로그 ID']);
+  const rows = [];
+  let no = 1;
+  logs.forEach(function (x) {
+    const received = Utilities.formatDate(new Date(x.data.received_at), 'Asia/Seoul', 'yyyy-MM-dd HH:mm:ss');
+    buildRows(x.data.payload, no).forEach(function (r) {
+      rows.push(r.concat([received, x.data.id]));
+      no++;
+    });
+  });
+  sheet.getRange(1, 1, 1, header.length).setValues([header]).setFontWeight('bold');
+  if (rows.length) sheet.getRange(2, 1, rows.length, header.length).setValues(rows);
+  sheet.setFrozenRows(1);
+
+  // 로그 폴더 안으로 옮겨 두기
+  DriveApp.getFileById(ss.getId()).moveTo(getLogFolder());
+  Logger.log('주문 ' + logs.length + '건 / ' + rows.length + '행 복구 → ' + ss.getUrl());
+}
+
+/** 미반영(pending/failed) 주문이 있는지 확인용. */
+function checkPendingOrders() {
+  const logs = listOrderLogs();
+  const bad = logs.filter(function (x) { return x.status === 'pending' || x.status === 'failed'; });
+  Logger.log('전체 로그 ' + logs.length + '건, 미반영 ' + bad.length + '건');
+  bad.forEach(function (x) { Logger.log(' - ' + x.file.getName() + ' : ' + x.file.getDescription()); });
 }
 
 function joinAddr(addr, detail) {
