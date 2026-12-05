@@ -31,6 +31,14 @@ const NOTIFY_LAST_PROP = 'LAST_FAIL_MAIL_AT';
 // 한 요청 본문 최대 크기. 실제 주문은 2KB 안팎.
 const MAX_PAYLOAD_CHARS = 10000;
 
+// 상품별 박스 단가 — 금액은 페이지가 보낸 값이 아니라 여기서 계산한다.
+// ⚠️ 가격을 바꾸면 주문 페이지 src/shared.jsx 의 PRODUCTS 와 함께 바꾸고 Apps Script도 새 버전으로 재배포.
+const PRICES = { '10KG': 35000, '5KG': 25000 };
+const MAX_QTY = 99;  // 페이지 수량 버튼 최대값과 같게
+
+// 같은 주문이 다시 들어왔을 때(응답이 끊겨 손님이 다시 누른 경우) 이전 결과를 돌려주기 위한 기록
+const ORDER_PROP_PREFIX = 'ORDER_';
+
 const SHEET_HEADER = [
   '번호', '주문자', '주문자 연락처', '받는 분', '받는 분 연락처', '추가연락처',
   '받는 분 주소', '상품 종류', '수량', '금액', '입금자명', '입금 확인', '입금일', '배송일',
@@ -57,14 +65,21 @@ function doPost(e) {
   const invalid = validateOrder(parsed);
   if (invalid) return jsonOut({ ok: false, error: invalid });
 
+  // 0-1) 이미 저장된 주문 번호(order_id)면 다시 쓰지 않고 이전 결과를 돌려준다.
+  //      (시트엔 저장됐는데 응답이 끊겨 손님이 다시 누른 경우)
+  const prev = savedOrderResult(parsed.order_id);
+  if (prev) return jsonOut({ ok: true, rows: prev.count, from: prev.from, to: prev.to, duplicate: true, order_id: parsed.order_id });
+
   // 1) 시트보다 먼저 로그부터 남긴다 (실패해도 주문 처리는 계속)
   const log = writeOrderLog(parsed);
 
   // 2) 시트에 저장
   try {
     const saved = appendOrderToSheet(parsed);
-    markLog(log, 'saved', '번호 ' + saved.from + (saved.to !== saved.from ? '~' + saved.to : ''));
-    return jsonOut({ ok: true, rows: saved.count, order_id: log ? log.id : null });
+    markLog(log, saved.duplicate ? 'duplicate' : 'saved',
+      (saved.duplicate ? '이미 저장된 주문, ' : '') + '번호 ' + saved.from + (saved.to !== saved.from ? '~' + saved.to : ''));
+    return jsonOut({ ok: true, rows: saved.count, from: saved.from, to: saved.to, duplicate: !!saved.duplicate,
+      order_id: parsed.order_id || (log ? log.id : null) });
   } catch (err) {
     const msg = String(err && err.message || err);
     markLog(log, 'failed', msg);
@@ -80,23 +95,32 @@ function doPost(e) {
 function validateOrder(d) {
   if (!d || typeof d !== 'object' || Array.isArray(d)) return 'invalid payload';
   if (!Array.isArray(d.lines) || d.lines.length === 0) return 'no order lines';
-  if (d.lines.length > 10) return 'too many order lines';
+  if (d.lines.length > Object.keys(PRICES).length) return 'too many order lines';
+  // 상품은 가격표에 있는 것만, 수량은 1~MAX_QTY 정수만
   const linesOk = d.lines.every(function (l) {
     const qty = Number(l && l.qty);
-    return l && typeof l.product === 'string' && l.product.length > 0 && l.product.length <= 30 &&
-      qty > 0 && qty <= 999;
+    return l && Object.prototype.hasOwnProperty.call(PRICES, l.product) &&
+      Number.isInteger(qty) && qty >= 1 && qty <= MAX_QTY;
   });
   if (!linesOk) return 'invalid order lines';
+  if (d.order_id != null && !isValidOrderId(d.order_id)) return 'invalid order id';
   if (!String(d.orderer_name || '').trim()) return 'missing orderer name';
   if (String(d.orderer_phone || '').replace(/\D/g, '').length < 9) return 'missing orderer phone';
   return null;
 }
 
-/** 시트에 주문 행 추가. 실패 시 throw. */
+/**
+ * 시트에 주문 행 추가. 실패 시 throw.
+ * order_id 가 있으면 잠금 안에서 한 번 더 확인해 같은 주문을 두 번 쓰지 않는다
+ * (복구 함수로 다시 넣을 때도 같은 확인을 거침).
+ */
 function appendOrderToSheet(d) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(20000)) throw new Error('lock timeout');
   try {
+    const prev = savedOrderResult(d.order_id);
+    if (prev) return { count: prev.count, from: prev.from, to: prev.to, duplicate: true };
+
     const sheet = SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName(SHEET_NAME);
     if (!sheet) throw new Error('sheet not found: ' + SHEET_NAME);
     const startNo = nextOrderNo(sheet);
@@ -105,21 +129,50 @@ function appendOrderToSheet(d) {
     // 5kg+10kg 같은 여러 줄을 한 번에 기록 (한 줄씩 쓰다 중간에 실패하면
     // 앞 줄만 들어간 채 'failed'가 되고, 복구 때 그 줄이 중복으로 들어감)
     sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
-    return { count: rows.length, from: startNo, to: startNo + rows.length - 1 };
+    const result = { count: rows.length, from: startNo, to: startNo + rows.length - 1 };
+    rememberSavedOrder(d.order_id, result);
+    return result;
   } finally {
     lock.releaseLock();
   }
 }
 
-// 마지막 데이터 행에서 번호 가져오기 (헤더만 있으면 1부터)
+/** 이미 저장된 order_id 면 { count, from, to }, 아니면 null */
+function savedOrderResult(orderId) {
+  if (!isValidOrderId(orderId)) return null;
+  try {
+    const v = PropertiesService.getScriptProperties().getProperty(ORDER_PROP_PREFIX + orderId);
+    return v ? JSON.parse(v) : null;
+  } catch (err) {
+    console.error('order id lookup failed: ' + err);
+    return null;
+  }
+}
+
+function rememberSavedOrder(orderId, result) {
+  if (!isValidOrderId(orderId)) return;
+  try {
+    PropertiesService.getScriptProperties().setProperty(ORDER_PROP_PREFIX + orderId,
+      JSON.stringify({ count: result.count, from: result.from, to: result.to }));
+  } catch (err) {
+    // 기록 실패해도 주문 저장 자체는 성공 — 중복 방지만 약해짐
+    console.error('order id remember failed: ' + err);
+  }
+}
+
+// 다음 주문 번호 = A열에서 가장 큰 번호 + 1 (헤더만 있으면 1부터).
+// 맨 아래 줄만 보면 시트를 정렬하거나 아래에 메모를 적었을 때 번호가 겹치거나 1로 돌아감.
 function nextOrderNo(sheet) {
   const lastRow = sheet.getLastRow();
   if (lastRow < 2) return 1;
-  const lastNoCell = sheet.getRange(lastRow, 1).getValue();
-  const parsedNo = (typeof lastNoCell === 'number')
-    ? lastNoCell
-    : parseInt(String(lastNoCell).replace(/[^\d]/g, ''), 10);
-  return (!isNaN(parsedNo) && parsedNo > 0) ? parsedNo + 1 : 1;
+  const values = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+  let max = 0;
+  values.forEach(function (r) {
+    const v = r[0];
+    const n = (typeof v === 'number') ? v : parseInt(String(v).replace(/[^\d]/g, ''), 10);
+    if (!isNaN(n) && n > max) max = n;
+  });
+  return max + 1;
 }
 
 function buildRows(d, startNo) {
@@ -139,21 +192,24 @@ function buildRows(d, startNo) {
   const depositor = String(d.depositor || '').trim();
 
   return lines.map(function (line) {
-    const subtotal = (typeof line.subtotal === 'number')
-      ? line.subtotal
-      : (Number(line.unit_price) || 0) * (Number(line.qty) || 0);
+    const qty = Number(line.qty) || 0;
+    // 금액은 서버 가격표로 계산 (페이지가 보낸 subtotal 은 믿지 않음).
+    // 가격표에 없는 상품은 validateOrder 에서 이미 거절됨. 옛 로그 복구 시에만 원래 값 사용.
+    const subtotal = Object.prototype.hasOwnProperty.call(PRICES, line.product)
+      ? PRICES[line.product] * qty
+      : (typeof line.subtotal === 'number' ? line.subtotal : 0);
     const row = [
       nextNo++,                         // A 번호
-      ordererName,                      // B 주문자
-      ordererPhone,                     // C 주문자 연락처
-      recvName,                         // D 받는 분
-      recvPhone,                        // E 받는 분 연락처
+      safeText(ordererName),            // B 주문자
+      safeText(ordererPhone),           // C 주문자 연락처
+      safeText(recvName),               // D 받는 분
+      safeText(recvPhone),              // E 받는 분 연락처
       '',                               // F 추가연락처
-      recvAddr,                         // G 받는 분 주소
-      String(line.product || ''),       // H 상품 종류 (10KG / 5KG)
-      Number(line.qty) || 0,            // I 수량
-      formatWon(subtotal),              // J 금액 (₩33,000)
-      depositor,                        // K 입금자명
+      safeText(recvAddr),               // G 받는 분 주소
+      safeText(String(line.product || '')), // H 상품 종류 (10KG / 5KG)
+      qty,                              // I 수량
+      formatWon(subtotal),              // J 금액 (₩35,000)
+      safeText(depositor),              // K 입금자명
       '',                               // L 입금 확인
       '',                               // M 입금일
       '',                               // N 배송일
@@ -283,6 +339,11 @@ function restorePendingOrders() {
     const log = { id: x.data.id, file: x.file };
     try {
       const saved = appendOrderToSheet(x.data.payload);
+      if (saved.duplicate) {
+        markLog(log, 'duplicate', '이미 시트에 있음, 번호 ' + saved.from);
+        Logger.log('= ' + x.file.getName() + ' → 이미 시트에 있음 (번호 ' + saved.from + ')');
+        return;
+      }
       markLog(log, 'saved', '복구, 번호 ' + saved.from + (saved.to !== saved.from ? '~' + saved.to : ''));
       Logger.log('✔ ' + x.file.getName() + ' → 번호 ' + saved.from);
     } catch (err) {
@@ -301,6 +362,11 @@ function restoreOrderLog(fileName) {
   if (!x) { Logger.log('로그 파일을 찾지 못함: ' + FILE_NAME); return; }
   if (x.status === 'saved') { Logger.log('이미 시트에 저장된 주문(saved) — 건너뜀: ' + x.file.getDescription()); return; }
   const saved = appendOrderToSheet(x.data.payload);
+  if (saved.duplicate) {
+    markLog({ id: x.data.id, file: x.file }, 'duplicate', '이미 시트에 있음, 번호 ' + saved.from);
+    Logger.log('= ' + FILE_NAME + ' → 이미 시트에 있음 (번호 ' + saved.from + '), 추가하지 않음');
+    return;
+  }
   markLog({ id: x.data.id, file: x.file }, 'saved', '수동 복구, 번호 ' + saved.from + (saved.to !== saved.from ? '~' + saved.to : ''));
   Logger.log('✔ ' + FILE_NAME + ' → 번호 ' + saved.from);
 }
@@ -311,7 +377,14 @@ function restoreOrderLog(fileName) {
  * ※ 입금 확인/입금일/배송일 등 시트에서 직접 입력한 값은 로그에 없으므로 복구되지 않음.
  */
 function rebuildSheetFromLogs() {
-  const logs = listOrderLogs();
+  // 같은 주문의 재요청 로그(duplicate, 같은 order_id)는 한 번만
+  const seen = {};
+  const logs = listOrderLogs().filter(function (x) {
+    if (x.status === 'duplicate') return false;
+    const oid = x.data.payload && x.data.payload.order_id;
+    if (isValidOrderId(oid)) { if (seen[oid]) return false; seen[oid] = true; }
+    return true;
+  });
   const title = SHEET_NAME + ' (로그 복구 ' +
     Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyy-MM-dd HH:mm') + ')';
   const ss = SpreadsheetApp.create(title);
@@ -324,7 +397,7 @@ function rebuildSheetFromLogs() {
   logs.forEach(function (x) {
     const received = Utilities.formatDate(new Date(x.data.received_at), 'Asia/Seoul', 'yyyy-MM-dd HH:mm:ss');
     buildRows(x.data.payload, no).forEach(function (r) {
-      rows.push(r.concat([received, x.data.id]));
+      rows.push(r.concat([received, x.data.payload.order_id || x.data.id]));
       no++;
     });
   });
@@ -358,6 +431,21 @@ function checkPendingOrders() {
   pending.forEach(function (x) { Logger.log(' ? pending ' + x.file.getName() + ' (시트에 이미 있는지 확인 필요)'); });
   if (failed.length) Logger.log('→ failed 는 restorePendingOrders 로 복구');
   if (pending.length) Logger.log('→ pending 은 시트에 없을 때만 restoreOrderLog 로 하나씩 복구');
+}
+
+/**
+ * 손님이 입력한 글자를 시트에 "글자 그대로" 넣기 위한 처리.
+ * =, +, -, @ (앞 공백 포함)나 탭·줄바꿈으로 시작하면 시트가 수식으로 실행하거나
+ * CSV로 내보낼 때 수식이 될 수 있어서, 앞에 ' 를 붙여 텍스트로 고정한다.
+ * (' 는 시트 화면에는 보이지 않음)
+ */
+function safeText(v) {
+  const s = String(v == null ? '' : v);
+  return /^[\s]*[=+\-@]|^[\t\r\n]/.test(s) ? "'" + s : s;
+}
+
+function isValidOrderId(id) {
+  return typeof id === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(id);
 }
 
 function joinAddr(addr, detail) {
