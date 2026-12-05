@@ -279,6 +279,17 @@ function rebuildSheetFromLogs() {
   Logger.log('주문 ' + logs.length + '건 / ' + rows.length + '행 복구 → ' + ss.getUrl());
 }
 
+/**
+ * 배포 전 1회 실행: 새 권한(Drive·메일) 승인 + 로그 폴더 생성.
+ * 시트에는 아무것도 쓰지 않으므로 주문 받는 중에 실행해도 안전.
+ */
+function setupLogging() {
+  const folder = getLogFolder();
+  const to = NOTIFY_EMAIL || Session.getEffectiveUser().getEmail();
+  Logger.log('로그 폴더: ' + folder.getUrl());
+  Logger.log('실패 알림 주소: ' + to + ' (남은 메일 할당량 ' + MailApp.getRemainingDailyQuota() + ')');
+}
+
 /** 미반영(pending/failed) 주문이 있는지 확인용. */
 function checkPendingOrders() {
   const logs = listOrderLogs();
