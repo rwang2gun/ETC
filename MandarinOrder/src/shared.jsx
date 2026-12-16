@@ -9,20 +9,43 @@ const PRODUCTS = {
     desc: '선물용 · 30~35개 · 균일 사이즈 · 스티로폼 박스', size: '5kg · 30~35과' },
 };
 
-// 휴대폰 번호 표시: 010은 3-4-4, 예전 10자리 번호(011·016 등)는 3-3-4
-function formatPhone(raw) {
-  const d = (raw || '').replace(/\D/g, '').slice(0, 11);
-  if (d.length < 4) return d;
-  if (d.length === 10 && !d.startsWith('010')) return `${d.slice(0,3)}-${d.slice(3,6)}-${d.slice(6)}`;
-  if (d.length < 8) return `${d.slice(0,3)}-${d.slice(3)}`;
-  return `${d.slice(0,3)}-${d.slice(3,7)}-${d.slice(7)}`;
+// 전화번호 숫자만 뽑기. 폰 자동완성이 넣는 형태를 국내 번호로 되돌린다.
+//  +82 10-1234-5678 → 01012345678  /  10-1234-5678 (앞 0 빠짐) → 01012345678
+function phoneDigits(raw) {
+  let d = String(raw || '').replace(/\D/g, '');
+  if (/^(00)?82\d/.test(d)) d = '0' + d.replace(/^(00)?82/, '').replace(/^0+/, '');
+  if (/^10/.test(d)) d = '0' + d;
+  return d.slice(0, d.startsWith('02') ? 10 : 11);
 }
 
-// 휴대폰 번호 확인: 010은 11자리, 011·016·017·018·019는 10~11자리
+// 전화번호 표시: 010-1234-5678 / 064-123-4567 / 02-1234-5678
+function formatPhone(raw) {
+  const d = phoneDigits(raw);
+  const head = d.startsWith('02') ? 2 : 3;   // 지역번호 길이 (서울만 2자리)
+  if (d.length <= head) return d;
+  // 가운데가 3자리인 번호: 02-123-4567(9자리), 064-123-4567·011-123-4567(10자리). 010은 항상 4자리
+  const shortMid = d.length === head + 7 && !d.startsWith('010');
+  const mid = head + (shortMid ? 3 : 4);
+  if (d.length <= mid) return `${d.slice(0, head)}-${d.slice(head)}`;
+  return `${d.slice(0, head)}-${d.slice(head, mid)}-${d.slice(mid)}`;
+}
+
+// 받을 수 있는 전화번호인지: 휴대폰 + 지역번호로 시작하는 집·가게 전화 + 070
 function isValidPhone(v) {
-  const d = String(v || '').replace(/\D/g, '');
-  if (/^010\d{8}$/.test(d)) return true;
-  return /^01[16789]\d{7,8}$/.test(d);
+  const d = phoneDigits(v);
+  if (d.startsWith('010')) return d.length === 11;          // 010은 전부 11자리
+  return /^01[16789]\d{7,8}$/.test(d)                       // 예전 휴대폰
+    || /^02\d{7,8}$/.test(d)                                // 서울
+    || /^0(3[1-3]|4[1-4]|5[1-5]|6[1-4])\d{7,8}$/.test(d)    // 그 외 지역
+    || /^070\d{8}$/.test(d);                                // 인터넷전화
+}
+
+// 번호가 틀렸을 때 안내 문구. 비어 있거나 맞는 번호면 빈 문자열
+function phoneProblem(v) {
+  const d = phoneDigits(v);
+  if (!d || isValidPhone(v)) return '';
+  if (d.startsWith('010')) return `010 번호는 11자리예요. 지금 ${d.length}자리라서 ${11 - d.length}자리가 더 필요해요.`;
+  return '번호를 다시 확인해 주세요. 집 전화는 지역번호부터 넣어 주세요. (예: 064-123-4567)';
 }
 
 function formatWon(n) {
@@ -458,5 +481,5 @@ async function submitOrderToSheet(state, variant) {
 Object.assign(window, {
   PRODUCTS, formatPhone, formatWon, useCountUp, useOrderState,
   AddressModal, Toast, StatusBar, PhoneFrame, Stepper, AnimatedWon,
-  IconCopy, IconSearch, IconCheck, submitOrderToSheet, newOrderId, fullAddress, copyText, isValidPhone, shareOrderWithToast, sharePageWithToast, makeOrderCardImage, saveCardImage,
+  IconCopy, IconSearch, IconCheck, submitOrderToSheet, newOrderId, fullAddress, copyText, isValidPhone, phoneProblem, shareOrderWithToast, sharePageWithToast, makeOrderCardImage, saveCardImage,
 });
