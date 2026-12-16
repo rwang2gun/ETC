@@ -187,20 +187,19 @@ function VariantA() {
     else showToast('주문 접수를 확인하지 못했어요. 다시 눌러 주세요 (두 번 접수되지 않아요)');
   };
 
-  // 추가 주문: 주문하신 분·입금자명·동의는 그대로 두고 상품과 받는 곳만 비움.
-  // 본인 수령이었다면 주소도 본인 주소라 그대로 둠 (같은 곳으로 더 보내는 경우).
+  // 추가 주문: 주문하신 분·입금자명·동의는 그대로 두고 상품과 받는 곳은 비움.
+  // 추가 주문은 보통 다른 곳으로 보내는 경우라 '본인이 받아요'도 해제.
   const onAddOrder = () => {
     orderRef.current = { id: null, sig: '' };   // 새 주문 ID
     setSuccessSnap(null);
     s.setQty({ kg10: 0, kg5: 0 });
-    if (!s.selfReceive) s.setReceiver({ name: '', zip: '', addr: '', extra: '', detail: '', phone: '' });
+    s.setSelfReceive(false);
+    s.setReceiver({ name: '', zip: '', addr: '', extra: '', detail: '', phone: '' });
     setSuccess(false);
     // 완료 직전엔 맨 아래(주문 버튼)에 있으니 상품 고르는 곳으로 올림
     setTimeout(() => {
       scrollToEl(document.querySelector('.v-a .form-head'), { at: 'top' });
-      showToast(s.selfReceive
-        ? '주문자 정보와 주소를 채워 두었어요. 상품만 골라 주세요'
-        : '주문자 정보를 채워 두었어요. 상품과 받는 분을 입력해 주세요');
+      showToast('주문자 정보를 채워 두었어요. 상품과 받는 분을 입력해 주세요');
     }, 50);
   };
 
