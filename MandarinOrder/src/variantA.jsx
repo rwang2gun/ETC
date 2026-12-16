@@ -1,12 +1,17 @@
 /* Variant A — 따뜻한 자연주의 표준 */
 const { useState: useStateA, useEffect: useEffectA, useRef: useRefA } = React;
 
+// 주문 페이지 맨 아래에 작게 표시되는 버전 = 배포 날짜. 배포할 때마다 바꾼다.
+// 같은 날 여러 번 배포하면 뒤에 -2, -3 을 붙인다.
+const APP_VERSION = '2026.12.17';
+
 // 페이지 하단 연락처 (기업 홈페이지 푸터처럼 작게)
-function SiteFooterA() {
+function SiteFooterA({ showVersion = false }) {
   return (
     <footer className="site-footer">
       <div>제주 성전 농장</div>
       <div>문의 010-7315-0756</div>
+      {showVersion && <div className="site-version">v{APP_VERSION}</div>}
     </footer>
   );
 }
@@ -405,7 +410,7 @@ function VariantA() {
               </ul>
             </div>
           </div>
-          <SiteFooterA />
+          <SiteFooterA showVersion />
         </section>
       </div>
 
