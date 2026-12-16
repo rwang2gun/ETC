@@ -3,7 +3,7 @@ const { useState: useStateA, useEffect: useEffectA, useRef: useRefA } = React;
 
 // 주문 페이지 맨 아래에 작게 표시되는 버전 = 배포 날짜. 배포할 때마다 바꾼다.
 // 같은 날 여러 번 배포하면 뒤에 -2, -3 을 붙인다.
-const APP_VERSION = '2026.12.17';
+const APP_VERSION = '2026.12.17-2';
 
 // 페이지 하단 연락처 (기업 홈페이지 푸터처럼 작게)
 function SiteFooterA({ showVersion = false }) {
@@ -13,6 +13,22 @@ function SiteFooterA({ showVersion = false }) {
       <div>문의 010-7315-0756</div>
       {showVersion && <div className="site-version">v{APP_VERSION}</div>}
     </footer>
+  );
+}
+
+// 전화번호 입력칸. 번호가 틀리면 칸 바로 아래에 이유를 계속 보여준다
+// (화면 아래 토스트는 잠깐 떴다 사라지고 키보드에 가려져서 놓치기 쉬움).
+// 입력 도중에는 조용히 있고, 칸을 한 번 벗어난 뒤부터 표시.
+function PhoneFieldA({ field, value, onChange }) {
+  const [left, setLeft] = useStateA(false);
+  const problem = left ? window.phoneProblem(value) : '';
+  return (
+    <>
+      <input data-field={field} className={`input ${problem ? 'has-error' : ''}`} type="tel" inputMode="tel"
+        placeholder="010-0000-0000" value={value} aria-invalid={!!problem}
+        onChange={e => onChange(formatPhone(e.target.value))} onBlur={() => setLeft(true)} />
+      {problem && <div className="field-error" role="alert">{problem}</div>}
+    </>
   );
 }
 
@@ -129,8 +145,8 @@ function VariantA() {
 
   // 비어 있는 칸 중 화면에서 가장 위에 있는 것 (페이지 순서대로 검사)
   const phoneMsg = (who, v) => v.trim()
-    ? `${who} 휴대폰 번호를 확인해 주세요 (010은 11자리)`
-    : `${who} 휴대폰 번호를 입력해 주세요`;
+    ? `${who} 연락처를 확인해 주세요`
+    : `${who} 연락처를 입력해 주세요`;
   const firstMissing = () => {
     if (s.orderer.name.trim().length < 2) return { field: 'orderer-name', focus: true, msg: '주문하시는 분 이름을 입력해 주세요' };
     if (!window.isValidPhone(s.orderer.phone)) return { field: 'orderer-phone', focus: true, msg: phoneMsg('주문하시는 분', s.orderer.phone) };
@@ -319,9 +335,9 @@ function VariantA() {
               onChange={e => s.setOrderer(o => ({ ...o, name: e.target.value }))} />
           </div>
           <div>
-            <label className="field-label">휴대폰 번호 <span className="req">*</span></label>
-            <input data-field="orderer-phone" className="input" type="tel" inputMode="numeric" placeholder="010-0000-0000" value={s.orderer.phone}
-              onChange={e => s.setOrderer(o => ({ ...o, phone: formatPhone(e.target.value) }))} />
+            <label className="field-label">연락처 <span className="req">*</span></label>
+            <PhoneFieldA field="orderer-phone" value={s.orderer.phone}
+              onChange={phone => s.setOrderer(o => ({ ...o, phone }))} />
           </div>
         </section>
 
@@ -365,9 +381,9 @@ function VariantA() {
             )}
             {!s.selfReceive && (
               <div style={{ animation: 'fadeIn .2s ease' }}>
-                <label className="field-label">받는 분 휴대폰 <span className="req">*</span></label>
-                <input data-field="receiver-phone" className="input" type="tel" inputMode="numeric" placeholder="010-0000-0000" value={s.receiver.phone}
-                  onChange={e => s.setReceiver(r => ({ ...r, phone: formatPhone(e.target.value) }))} />
+                <label className="field-label">받는 분 연락처 <span className="req">*</span></label>
+                <PhoneFieldA field="receiver-phone" value={s.receiver.phone}
+                  onChange={phone => s.setReceiver(r => ({ ...r, phone }))} />
               </div>
             )}
           </div>

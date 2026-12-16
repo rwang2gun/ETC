@@ -159,6 +159,13 @@
   .cta:disabled {
     background: #D8D1C2; box-shadow: none; color: #8B8578; cursor: not-allowed;
   }
+  /* 입력칸 바로 아래 오류 안내 */
+  .input.has-error { border-color: #D1432F; }
+  .field-error {
+    margin-top: 6px; color: #C23A27; word-break: keep-all;
+    font-size: calc(13px * var(--fs-scale)); font-weight: 500; line-height: 1.5;
+  }
+
   /* 빠진 칸으로 이동했을 때 위치 표시 (주소 검색 버튼·동의 칸) */
   .jump-highlight {
     outline: 3px solid var(--orange); outline-offset: 3px;
