@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "slots": {
+    "hair": {
+      "label": "헤어",
+      "default": "short_bob",
+      "items": {
+        "short_bob": { "label": "단발", "desc": "턱선까지 오는 단발, 앞머리 있음" },
+        "long_straight": { "label": "긴 생머리", "desc": "등까지 내려오는 긴 머리, 앞머리 있음" },
+        "twin_tails": { "label": "양갈래", "desc": "양옆으로 묶은 머리, accent는 머리끈 색", "accent": true },
+        "ponytail": { "label": "포니테일", "desc": "뒤로 하나로 묶은 머리, accent는 머리끈 색", "accent": true },
+        "spiky_short": { "label": "삐죽 숏컷", "desc": "위로 뻗친 짧은 머리, 귀가 보임" },
+        "bun": { "label": "당고머리", "desc": "정수리에 동그랗게 묶은 머리, accent는 머리끈 색", "accent": true }
+      }
+    },
+    "top": {
+      "label": "상의",
+      "default": "tshirt",
+      "items": {
+        "tshirt": { "label": "반팔 티", "desc": "기본 반팔 티셔츠, accent는 가슴 줄무늬 색", "accent": true },
+        "hoodie": { "label": "후드티", "desc": "두툼한 긴팔 후드티, accent는 주머니와 끈 색", "accent": true },
+        "jacket": { "label": "재킷", "desc": "앞이 열린 긴팔 재킷, accent는 안에 입은 셔츠 색", "accent": true }
+      }
+    },
+    "bottom": {
+      "label": "하의",
+      "default": "pants",
+      "items": {
+        "pants": { "label": "긴바지", "desc": "발목까지 오는 긴바지" },
+        "shorts": { "label": "반바지", "desc": "무릎 위 반바지" }
+      }
+    },
+    "shoes": {
+      "label": "신발",
+      "default": "sneakers",
+      "items": {
+        "sneakers": { "label": "운동화", "desc": "낮은 운동화, accent는 밑창 색", "accent": true },
+        "boots": { "label": "부츠", "desc": "종아리까지 오는 부츠, accent는 밑창과 윗단 색", "accent": true }
+      }
+    },
+    "headwear": {
+      "label": "모자",
+      "optional": true,
+      "default": "none",
+      "items": {
+        "wizard_hat": { "label": "마법사 모자", "desc": "챙이 넓은 뾰족 모자, accent는 띠 색", "accent": true, "coversTop": true },
+        "cap": { "label": "야구모자", "desc": "챙이 앞으로 나온 모자, accent는 챙 색", "accent": true, "coversTop": true },
+        "cat_ears": { "label": "고양이 귀", "desc": "고양이 귀 머리띠, accent는 귀 안쪽 색", "accent": true }
+      }
+    },
+    "accessory": {
+      "label": "액세서리",
+      "optional": true,
+      "default": "none",
+      "items": {
+        "glasses": { "label": "안경", "desc": "동그란 안경" },
+        "scarf": { "label": "목도리", "desc": "목에 두르는 목도리, accent는 끝단 색", "accent": true },
+        "backpack": { "label": "배낭", "desc": "등에 메는 배낭, accent는 주머니 색", "accent": true }
+      }
+    },
+    "prop": {
+      "label": "소품",
+      "optional": true,
+      "default": "none",
+      "items": {
+        "staff": { "label": "지팡이", "desc": "오른손에 드는 마법 지팡이, accent는 보석 색", "accent": true },
+        "sword": { "label": "검", "desc": "오른손에 드는 장난감 검, color는 칼날, accent는 손잡이 색", "accent": true, "colors": ["#C9D3DA", "#C8443C"] }
+      }
+    }
+  },
+  "face": {
+    "eyes": { "label": "눈 모양", "default": "round", "items": { "round": "동그란 눈", "sleepy": "졸린 눈", "smile": "웃는 눈(감은 눈)" } },
+    "mouth": { "label": "입 모양", "default": "smile", "items": { "smile": "미소", "neutral": "무표정", "open": "활짝 벌린 입", "cat": "고양이 입" } }
+  },
+  "animations": { "label": "동작", "default": "idle", "items": { "idle": "대기", "walk": "걷기", "wave": "인사" } }
+}
