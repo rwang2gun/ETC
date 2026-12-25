@@ -39,8 +39,12 @@ function defaultPart(slot, asset) {
   return { asset, color, accent };
 }
 
-/** 채팅 답변에서 JSON 부분만 꺼낸다. 설명 문장이나 코드 블록 표시가 섞여 있어도 된다. */
-export function extractJson(text) {
+/**
+ * 채팅 답변에서 JSON 부분만 꺼낸다. 설명 문장이나 코드 블록 표시가 섞여 있어도 된다.
+ * 답이 잘리거나 깨졌을 때 안쪽 조각({ "asset": ... })을 캐릭터로 받아들이지 않도록, 캐릭터 항목이 있는 객체만 고른다.
+ */
+export function extractJson(text, catalog) {
+  const keys = ['name', 'skin', 'face', 'animation', ...Object.keys(catalog.slots)];
   // 휴대폰 자판이나 메신저가 바꿔 놓은 둥근 따옴표를 되돌린 것도 시도한다.
   for (const src of [text, text.replace(/[“”]/g, '"')]) {
     for (let from = src.indexOf('{'); from !== -1; from = src.indexOf('{', from + 1)) {
@@ -49,7 +53,9 @@ export function extractJson(text) {
       const body = src.slice(from, end + 1);
       for (const candidate of [body, body.replace(/,(\s*[}\]])/g, '$1')]) {
         try {
-          return JSON.parse(candidate);
+          const value = JSON.parse(candidate);
+          if (keys.some((k) => Object.hasOwn(value, k))) return value;
+          break;
         } catch { /* 다음 후보 */ }
       }
     }
@@ -109,7 +115,10 @@ export function normalize(input, catalog) {
   const given = (v) => v !== undefined && v !== null;
 
   unknown(input, known, '');
-  if (given(input.name)) spec.name = String(input.name).trim().slice(0, 40) || spec.name;
+  if (given(input.name)) {
+    if (typeof input.name === 'string') spec.name = input.name.trim().slice(0, 40) || spec.name;
+    else errors.push(`name: ${show(input.name)}은(는) 글자가 아닙니다.`);
+  }
   if (given(input.skin)) set(spec, 'skin', color(input.skin, 'skin'));
 
   if (given(input.face)) {

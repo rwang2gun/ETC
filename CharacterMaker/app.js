@@ -2,7 +2,7 @@ import {
   AnimationMixer, CircleGeometry, Color, DirectionalLight, GLTFExporter, GLTFLoader, HemisphereLight, Mesh,
   NeutralToneMapping, OrbitControls, PerspectiveCamera, Scene, ShadowMaterial, Timer, WebGLRenderer,
 } from './lib/three.bundle.js';
-import { buildPrompt, compact, errorReport, exampleSpec, extractJson, normalize } from './spec.js';
+import { DEFAULT_COLORS, buildPrompt, compact, errorReport, exampleSpec, extractJson, normalize } from './spec.js';
 
 const STORE = 'character-maker:spec';
 const $ = (id) => document.getElementById(id);
@@ -105,11 +105,7 @@ function render() {
   paint(`mouth__${face.mouth}`, {});
   paint('face__brows', { primary: new Color(spec.hair.color).lerp(new Color('#2B2326'), 0.35) });
   if (face.blush) paint('face__blush', { blush: new Color(spec.skin).lerp(new Color('#F0506E'), 0.32) });
-  const d = (face.eye_size - 0.5) * 2;
-  for (const m of parts[`eyes__${face.eyes}`].meshes) {
-    m.morphTargetInfluences[m.morphTargetDictionary.big] = Math.max(0, d);
-    m.morphTargetInfluences[m.morphTargetDictionary.small] = Math.max(0, -d);
-  }
+  shapeEyes(0);
 
   const hat = catalog.slots.headwear.items[spec.headwear.asset];
   for (const slot of Object.keys(catalog.slots)) {
@@ -133,12 +129,16 @@ function play(name) {
 function blink(time) {
   const phase = time % 3.7;
   const amount = phase < 0.16 && spec.face.eyes === 'round' ? Math.sin((phase / 0.16) * Math.PI) : 0;
-  setBlink(amount);
+  shapeEyes(amount);
 }
 
-function setBlink(amount) {
-  for (const m of model.parts.eyes__round.meshes) {
-    m.morphTargetInfluences[m.morphTargetDictionary.blink] = amount;
+/** 변형은 서로 더해지므로, 감는 만큼 크기 변형을 줄여야 어떤 크기에서도 눈이 똑같이 감긴다. */
+function shapeEyes(blinkAmount) {
+  const size = (spec.face.eye_size - 0.5) * 2 * (1 - blinkAmount);
+  for (const m of model.parts[`eyes__${spec.face.eyes}`].meshes) {
+    m.morphTargetInfluences[m.morphTargetDictionary.big] = Math.max(0, size);
+    m.morphTargetInfluences[m.morphTargetDictionary.small] = Math.max(0, -size);
+    m.morphTargetInfluences[m.morphTargetDictionary.blink] = blinkAmount;
   }
 }
 
@@ -163,10 +163,10 @@ function applyJson() {
     box.append(el('p', { className: 'bad', textContent: '채팅의 답을 먼저 붙여넣으세요.' }));
     return;
   }
-  const parsed = extractJson(text);
+  const parsed = extractJson(text, catalog);
   const { spec: next, errors, warnings } = parsed
     ? normalize(parsed, catalog)
-    : { errors: ['완전한 JSON을 찾지 못했습니다. 답이 중간에 잘렸는지 확인하세요.'], warnings: [] };
+    : { errors: ['완전한 JSON을 찾지 못했습니다. 답이 중간에 잘렸거나 형식이 깨졌는지 확인하세요.'], warnings: [] };
   const list = (title, items, cls) => box.append(
     el('h2', { className: cls, textContent: title }),
     el('ul', {}, ...items.map((t) => el('li', { textContent: t }))),
@@ -196,8 +196,13 @@ function buildEditor() {
     const last = keys.pop();
     const target = keys.reduce((o, k) => o[k], next);
     target[last] = value;
-    const own = last === 'asset' && catalog.slots[keys[0]].items[value]?.colors;
-    if (own) [target.color, target.accent] = own;
+    if (last === 'asset') {
+      // 고유 색이 있는 부품(예: 검)으로 바꾸면 그 색을 쓰고, 거기서 벗어나면 슬롯 기본색으로 되돌린다.
+      const [slot] = keys;
+      const { items } = catalog.slots[slot];
+      const colors = items[value]?.colors ?? (items[spec[slot].asset]?.colors && DEFAULT_COLORS[slot]);
+      if (colors) [target.color, target.accent] = colors;
+    }
     setSpec(next, dragging);
   };
   const get = (path) => path.split('.').reduce((o, k) => o[k], spec);
@@ -284,7 +289,7 @@ function savePng() {
 async function saveGlb() {
   // 동작 중의 자세나 깜박임이 기본 자세로 저장되지 않게 잠시 되돌린다.
   model.mixer.stopAllAction();
-  setBlink(0);
+  shapeEyes(0);
   model.playing = null;
   try {
     const data = await new GLTFExporter().parseAsync(model.root, { binary: true, onlyVisible: true, animations: model.clips });
@@ -379,5 +384,7 @@ async function start() {
 
 start().catch((e) => {
   console.error(e);
-  $('loading').textContent = '캐릭터를 불러오지 못했습니다. 인터넷 연결을 확인하고 새로고침해 주세요.';
+  $('loading').textContent = catalog && !renderer
+    ? '이 브라우저에서 3D 화면을 열 수 없습니다. 다른 브라우저에서 열어 주세요.'
+    : '캐릭터를 불러오지 못했습니다. 인터넷 연결을 확인하고 새로고침해 주세요.';
 });

@@ -28,11 +28,20 @@ test('카탈로그의 모든 부품, 얼굴, 동작이 GLB에 있다', () => {
 test('채팅 답변에서 JSON을 꺼낸다', () => {
   const want = { name: '마법사 {1호}', hair: { asset: 'bun' } };
   const json = JSON.stringify(want, null, 2);
-  assert.deepEqual(extractJson(json), want);
-  assert.deepEqual(extractJson(`물론이죠! {요청}대로 만들었어요.\n\`\`\`json\n${json}\n\`\`\`\n더 필요하면 말씀하세요 :}`), want);
-  assert.deepEqual(extractJson('{ “name”: “마법사”, }'), { name: '마법사' });
-  assert.equal(extractJson('{ "name": "잘린 답'), null);
-  assert.equal(extractJson('안녕하세요'), null);
+  assert.deepEqual(extractJson(json, catalog), want);
+  assert.deepEqual(extractJson(`물론이죠! {요청}대로 만들었어요.\n\`\`\`json\n${json}\n\`\`\`\n더 필요하면 말씀하세요 :}`, catalog), want);
+  assert.deepEqual(extractJson('{ “name”: “마법사”, }', catalog), { name: '마법사' });
+  assert.equal(extractJson('{ "name": "잘린 답', catalog), null);
+  assert.equal(extractJson('안녕하세요', catalog), null);
+});
+
+test('잘리거나 깨진 답의 안쪽 조각을 캐릭터로 받아들이지 않는다', () => {
+  const full = JSON.stringify(compact(exampleSpec(catalog), catalog), null, 2);
+  assert.equal(extractJson(full.slice(0, full.indexOf('"bottom"')), catalog), null);
+  assert.equal(extractJson(full.replace('"skin"', '// 피부\n"skin"'), catalog), null);
+  assert.equal(extractJson(full.replace('",\n  "skin"', '"\n  "skin"'), catalog), null);
+  assert.deepEqual(extractJson(`{"character": ${full}}`, catalog), JSON.parse(full));
+  assert.deepEqual(extractJson(`{"version": 1, "character": ${full}}`, catalog), JSON.parse(full));
 });
 
 test('빠진 값은 기본값으로 채운다', () => {
@@ -58,8 +67,8 @@ test('없는 부품은 사용 가능한 목록과 함께 알린다', () => {
 });
 
 test('잘못된 형식은 오류, 범위 초과와 모르는 항목은 경고다', () => {
-  const bad = normalize({ skin: 'red', face: { eye_size: '크게', blush: 'yes' }, hair: 3 }, catalog);
-  assert.equal(bad.errors.length, 4);
+  const bad = normalize({ name: { ko: '마법사' }, skin: 'red', face: { eye_size: '크게', blush: 'yes' }, hair: 3 }, catalog);
+  assert.equal(bad.errors.length, 5);
   const fixed = normalize({ height: 2, face: { eye_size: 7 } }, catalog);
   assert.deepEqual(fixed.errors, []);
   assert.equal(fixed.spec.face.eye_size, 1);
@@ -84,7 +93,7 @@ test('지침에 모든 부품이 있고 예시 JSON은 그대로 쓸 수 있다'
   const prompt = buildPrompt(catalog, '졸린 고양이');
   for (const def of Object.values(catalog.slots)) for (const id of Object.keys(def.items)) assert.ok(prompt.includes(`- ${id}:`));
   assert.ok(prompt.endsWith('# 요청\n졸린 고양이'));
-  assert.deepEqual(normalize(extractJson(prompt.split('```json')[1]), catalog).errors, []);
+  assert.deepEqual(normalize(extractJson(prompt.split('```json')[1], catalog), catalog).errors, []);
   const edit = buildPrompt(catalog, '모자 빼줘', exampleSpec(catalog));
   assert.ok(edit.includes('# 지금 캐릭터') && edit.endsWith('# 수정 요청\n모자 빼줘'));
 });
